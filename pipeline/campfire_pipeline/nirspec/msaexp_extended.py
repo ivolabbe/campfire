@@ -26,6 +26,13 @@ range. This module ports that scheme:
    (``apply_sensitivity``), with msaexp's NRS2-to-NRS1 and MSA-quadrant corrections;
    pixels without sensitivity become NaN.
 
+3. Hybrid (``merge_with_crds``): Spec2 also runs with the default CRDS references
+   on the same widened range. Inside the CRDS range every pixel keeps its CRDS
+   calibration unchanged; beyond each end the msaexp-calibrated pixels are kept,
+   scaled by the CRDS / msaexp ratio at that end, so only the shape of the msaexp
+   curve is used there. (The full msaexp curve fitted the UNCOVER photometry of a
+   PRISM test spectrum worse than CRDS: rms 5.6% against 3.2%.)
+
 Not ported: msaexp's ``extend_pathloss`` / ``extend_barshadow``. CAMPFIRE skips the
 bar-shadow step, and the in-flight path-loss table (``pathloss_0010``) already spans
 0.6-6.0 um; msaexp's extension resets the table start to 0.55 um, which on that table
@@ -311,6 +318,107 @@ def apply_sensitivity(cal_file, threshold=0.0):
         hdul[0].header["CFMSXSEN"] = (os.path.basename(path), "msaexp extended sensitivity curve")
         hdul.flush()
     return n
+
+
+HYBRID_NMATCH = 5  # dispersion pixels at each CRDS edge used to match the msaexp curve
+HYBRID_K_RANGE = (0.7, 1.4)  # expected CRDS / msaexp ratio at the edges (msaexp curves track CRDS to ~10%)
+
+
+def edge_factors(crds, ext, wave, nmatch=HYBRID_NMATCH):
+    """Ratio CRDS / msaexp calibration at the blue and red ends of the CRDS coverage.
+
+    Both inputs are the same counts calibrated two ways, so their ratio is the ratio of
+    the calibrations, free of noise. The factor at each edge is the median ratio over the
+    pixels within ``nmatch`` dispersion pixels of the last CRDS-calibrated wavelength.
+
+    Returns
+    -------
+    tuple
+        ``(lam_blue, lam_red, k_blue, k_red)``: the CRDS limits (um) and the factors;
+        all NaN when the slit has no CRDS-calibrated pixel.
+    """
+    crds = np.asarray(crds, float)
+    ext = np.asarray(ext, float)
+    wave = np.asarray(wave, float)
+    has_crds = np.isfinite(crds) & np.isfinite(wave) & (wave > 0)
+    if not has_crds.any():
+        return np.nan, np.nan, np.nan, np.nan
+    lam_blue, lam_red = wave[has_crds].min(), wave[has_crds].max()
+    dlam = np.nanmedian(np.abs(np.diff(wave, axis=-1)))
+    width = nmatch * dlam
+    both = has_crds & np.isfinite(ext) & (ext != 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = crds / ext
+    blue = both & (wave <= lam_blue + width)
+    red = both & (wave >= lam_red - width)
+    k_blue = np.median(ratio[blue]) if blue.any() else np.nan
+    k_red = np.median(ratio[red]) if red.any() else np.nan
+    return lam_blue, lam_red, k_blue, k_red
+
+
+def merge_with_crds(cal_file, crds_file, nmatch=HYBRID_NMATCH):
+    """Hybrid calibration: CRDS inside its range, the msaexp curve beyond it.
+
+    ``cal_file`` is the msaexp-calibrated product (``apply_sensitivity`` done) and
+    ``crds_file`` the same exposure run with the default CRDS references and the same
+    widened wavelength range, so the slits share their pixels. Inside the CRDS range
+    every slit array (``data``, ``err``, ``dq``, variances) is taken from ``crds_file``,
+    unchanged. Beyond each end the msaexp-calibrated pixels are kept, scaled by the
+    CRDS / msaexp ratio at that end (``edge_factors``), so the spectrum continues
+    without a step. ``cal_file`` is rewritten; stamps ``CFMSXHYB`` in its primary
+    header.
+
+    Returns
+    -------
+    list of tuple
+        ``(slit name, lam_blue, lam_red, k_blue, k_red, n_extended)`` per slit.
+    """
+    from jwst.datamodels import MultiSlitModel
+
+    rows = []
+    with MultiSlitModel(cal_file) as model, MultiSlitModel(crds_file) as ref:
+        if len(model.slits) != len(ref.slits):
+            raise ValueError(f"msaexp_extended: {cal_file} has {len(model.slits)} slits, "
+                             f"{crds_file} has {len(ref.slits)}")
+        for slit, rslit in zip(model.slits, ref.slits):
+            if slit.name != rslit.name or slit.data.shape != rslit.data.shape:
+                raise ValueError(f"msaexp_extended: slit {slit.name} {slit.data.shape} does not "
+                                 f"match CRDS slit {rslit.name} {rslit.data.shape}")
+            wave = np.asarray(slit.wavelength, float)
+            both = np.isfinite(wave) & np.isfinite(rslit.wavelength)
+            if not np.allclose(wave[both], np.asarray(rslit.wavelength)[both], rtol=0, atol=1e-6):
+                raise ValueError(f"msaexp_extended: slit {slit.name} wavelengths differ between runs")
+            lam_blue, lam_red, k_blue, k_red = edge_factors(rslit.data, slit.data, wave, nmatch)
+            beyond_blue = np.isfinite(wave) & (wave < lam_blue)
+            beyond_red = np.isfinite(wave) & (wave > lam_red)
+            inside = ~(beyond_blue | beyond_red)
+            for k, name, side in ((k_blue, "blue", beyond_blue), (k_red, "red", beyond_red)):
+                if side.any() and not (HYBRID_K_RANGE[0] <= k <= HYBRID_K_RANGE[1]):
+                    log(f"WARNING msaexp_extended: slit {slit.name} {name} edge factor {k:.3f} outside "
+                        f"{HYBRID_K_RANGE} (CRDS and msaexp calibrations should agree to ~10%)")
+            scale = np.ones_like(wave)
+            scale[beyond_blue] = k_blue
+            scale[beyond_red] = k_red
+            scale[inside] = np.nan  # placeholder, replaced by the CRDS values below
+            for attr, power in (("data", 1), ("err", 1), ("var_poisson", 2),
+                                ("var_rnoise", 2), ("var_flat", 2)):
+                arr = getattr(slit, attr, None)
+                rarr = getattr(rslit, attr, None)
+                if arr is None or rarr is None or np.shape(arr) != wave.shape:
+                    continue
+                out = np.asarray(arr, float) * scale**power
+                out[inside] = np.asarray(rarr, float)[inside]
+                setattr(slit, attr, out.astype(np.asarray(arr).dtype))
+            dq = np.array(slit.dq)
+            dq[inside] = np.asarray(rslit.dq)[inside]
+            slit.dq = dq
+            n_ext = int(np.isfinite(slit.data[beyond_blue | beyond_red]).sum())
+            rows.append((slit.name, lam_blue, lam_red, k_blue, k_red, n_ext))
+        model.save(cal_file)
+    with fits.open(cal_file, mode="update") as hdul:
+        hdul[0].header["CFMSXHYB"] = (True, "CRDS calibration, msaexp curve beyond its edges")
+        hdul.flush()
+    return rows
 
 
 # ---------------------------------------------------------------------------

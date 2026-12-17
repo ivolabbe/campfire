@@ -168,3 +168,49 @@ def test_apply_sensitivity(tmp_path):
         assert s.var_rnoise[0, 1] == pytest.approx(expect**2, rel=1e-5)
         assert np.isnan(s.data[0, 2])  # beyond the curve
     assert fits.getheader(path)["CFMSXSEN"] == "msaexp_sensitivity_prism_clear_001.fits"
+
+
+def test_edge_factors_from_overlap():
+    wave = np.tile(np.linspace(5.0, 5.5, 11), (2, 1))  # 0.05 um pixels
+    ext = np.full(wave.shape, 2.0)
+    crds = np.where(wave <= 5.3 + 1e-9, 2.2, np.nan)  # CRDS 10% higher, stops at 5.3 um
+    crds[:, 0] = np.nan  # blue edge at 5.05 um
+    lb, lr, kb, kr = mx.edge_factors(crds, ext, wave, nmatch=2)
+    assert lb == pytest.approx(5.05) and lr == pytest.approx(5.3)
+    assert kb == pytest.approx(1.1) and kr == pytest.approx(1.1)
+    lb, lr, kb, kr = mx.edge_factors(np.full(wave.shape, np.nan), ext, wave)
+    assert np.isnan([lb, lr, kb, kr]).all()
+
+
+def test_merge_with_crds_keeps_crds_inside_and_scales_beyond(tmp_path):
+    datamodels = pytest.importorskip("jwst.datamodels")
+    wave = np.tile(np.linspace(5.0, 5.5, 11, dtype="float32"), (2, 1))
+    inside = wave <= 5.3 + 1e-6
+
+    def cal(data, dq):
+        model = datamodels.MultiSlitModel()
+        slit = datamodels.SlitModel(data.astype("float32"))
+        slit.name = "S1"
+        slit.err = 0.1 * data.astype("float32")
+        slit.var_rnoise = 0.01 * data.astype("float32") ** 2
+        slit.dq = dq
+        slit.wavelength = wave
+        model.slits.append(slit)
+        return model
+
+    ext_data = np.where(wave > 5.2, 2.0, 1.0 + wave)  # msaexp shape differs inside
+    crds_data = np.where(inside, 2.4, np.nan)  # ratio at the red edge: 2.4 / 2.0
+    ext, crds = tmp_path / "x_cal.fits", tmp_path / "x_crdscal.fits"
+    cal(ext_data, np.zeros(wave.shape, "uint32")).save(ext)
+    cal(crds_data, np.where(inside, 0, 5).astype("uint32")).save(crds)
+    rows = mx.merge_with_crds(str(ext), str(crds), nmatch=2)
+    name, lb, lr, kb, kr, n_ext = rows[0]
+    assert name == "S1" and lr == pytest.approx(5.3, abs=1e-5) and kr == pytest.approx(1.2)
+    assert n_ext == 8  # 5.35-5.5 um, two rows
+    with datamodels.MultiSlitModel(str(ext)) as m:
+        s = m.slits[0]
+        np.testing.assert_allclose(s.data[inside], 2.4)  # CRDS values unchanged
+        np.testing.assert_allclose(s.data[~inside], 2.4)  # msaexp 2.0 x 1.2
+        np.testing.assert_allclose(s.var_rnoise[~inside], 0.01 * 4.0 * 1.44, rtol=1e-5)
+        assert (s.dq == 0).all()  # CRDS dq inside, msaexp dq beyond
+    assert fits.getheader(ext)["CFMSXHYB"] is True

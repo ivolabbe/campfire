@@ -886,16 +886,32 @@ def run_stage2a_single_rate(
 
             log(f"Running Spec2Pipeline for {prod_name}")
             try:
+                if use_msaexp:
+                    # Hybrid: first the default CRDS calibration on the widened range (the
+                    # same slit cutouts), kept aside for merge_with_crds below.
+                    crds_steps = {k: v for k, v in steps.items()
+                                  if k not in ('flat_field', 'photom')}
+                    Spec2Pipeline.call(asn_file, save_results=True, steps=crds_steps)
+                    os.replace(f'{prod_name}_cal.fits', f'{prod_name}_crdscal.fits')
+                    log(f'Completed CRDS-calibrated Spec2Pipeline for {prod_name}')
                 result = Spec2Pipeline.call(
                     asn_file,
                     save_results=True,
                     steps=steps)
                 log(f'Completed Spec2Pipeline for {prod_name}')
                 if use_msaexp:
-                    from campfire_pipeline.nirspec.msaexp_extended import apply_sensitivity
+                    from campfire_pipeline.nirspec.msaexp_extended import (
+                        apply_sensitivity,
+                        merge_with_crds,
+                    )
 
                     n = apply_sensitivity(f'{prod_name}_cal.fits')
                     log(f'msaexp sensitivity applied to {n} slits of {prod_name}')
+                    for name, lb, lr, kb, kr, n_ext in merge_with_crds(
+                            f'{prod_name}_cal.fits', f'{prod_name}_crdscal.fits'):
+                        log(f'  hybrid {prod_name} slit {name}: CRDS {lb:.3f}-{lr:.3f} um, '
+                            f'edge factors blue {kb:.3f} red {kr:.3f}, {n_ext} pixels extended')
+                    os.remove(f'{prod_name}_crdscal.fits')
                 source_ids_processed.append(source_id)
 
             except NoDataOnDetectorError:
