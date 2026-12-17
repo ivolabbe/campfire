@@ -326,6 +326,8 @@ def get_stage_config(stage_name, config, obs):
         stage2.update(obs.stage_overrides.get('stage2', {}))
         if stage2.get('extend_g140m_g235m'):
             merged = _widen_stage1_ranges_for_extension(merged)
+        if stage2.get('msaexp_extended'):
+            merged = _widen_stage1_ranges_for_msaexp(merged)
 
     return merged
 
@@ -365,6 +367,34 @@ def _widen_stage1_ranges_for_extension(stage1_config):
         else:
             log(f"extend_g140m_g235m: no stage1 override_wavelength_range entry for "
                 f"{grating}; extended-order flux may be subtracted as background")
+    merged['override_wavelength_range'] = ranges
+    return merged
+
+
+def _widen_stage1_ranges_for_msaexp(stage1_config):
+    """Raise stage1's background-mask red caps to the ``msaexp_extended`` limits.
+
+    Same reason as ``_widen_stage1_ranges_for_extension``: flux redward of the stage1
+    cap would be subtracted as background before stage2 extracts it. The red edge of
+    each grating becomes the largest ``EXTENDED_RANGES`` limit of its filters; the
+    blue edge is kept. Returns a copy.
+    """
+    import copy
+
+    from campfire_pipeline.common.io import log
+    from campfire_pipeline.nirspec.msaexp_extended import EXTENDED_RANGES
+
+    red = {}
+    for key, (_lo, hi) in EXTENDED_RANGES.items():
+        grating = key.split('_')[1]
+        red[grating] = max(red.get(grating, 0.0), hi)
+    merged = dict(stage1_config)
+    ranges = copy.deepcopy(merged.get('override_wavelength_range', {}))
+    for grating, hi_ext in red.items():
+        if grating in ranges and ranges[grating][1] < hi_ext:
+            log(f"msaexp_extended: widened stage1 {grating} background mask red edge "
+                f"{ranges[grating][1]} -> {hi_ext} um")
+            ranges[grating] = [ranges[grating][0], hi_ext]
     merged['override_wavelength_range'] = ranges
     return merged
 

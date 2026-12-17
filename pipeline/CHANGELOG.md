@@ -27,6 +27,16 @@ published to PyPI when that PR merges.
 
 ## Unreleased
 
+### Calibration
+- **Opt-in msaexp (DJA) extended-wavelength calibration for MSA spectra**
+  (`[nirspec.stage2].msaexp_extended`, default off). Spec2 runs with extended
+  wavelengthrange / flat / photom references built from the active CRDS files as
+  msaexp does (PRISM 0.5-5.6 um, G395M 2.6-5.6 um, G235M 1.5-5.3 um, ...), and each
+  slit is calibrated with msaexp's CALSPEC-based sensitivity curve (with its NRS2 and
+  quadrant corrections), shipped as `data/msaexp_sensitivity_*_001.fits` (msaexp
+  60183c7, MIT). Replaces the CRDS spectral calibration over the whole range when on;
+  fixed-slit sources are unchanged. `nirspec/msaexp_extended.py`.
+
 ## v1.0.8 — 2026-12-14
 
 ### Algorithm

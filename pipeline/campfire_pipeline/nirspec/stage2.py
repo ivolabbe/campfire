@@ -249,12 +249,23 @@ def run_stage2a(obs, stage_config, source_ids='all', overwrite=False,
         verify_extension_crds_compatibility(obs.rate_files)
         extended_refs = build_extended_reference_files(obs.rate_files)
 
+    # msaexp-style extended calibration (nirspec/msaexp_extended.py), MSA only. Built
+    # serially for the same reason as above.
+    msaexp_refs = None
+    if stage_config.get('msaexp_extended'):
+        if stage_config.get('extend_g140m_g235m'):
+            raise ValueError("[nirspec.stage2]: msaexp_extended and extend_g140m_g235m "
+                             "are alternative calibrations; enable one")
+        from campfire_pipeline.nirspec.msaexp_extended import build_references
+        msaexp_refs = build_references(obs.rate_files)
+
     kwargs = dict(
         set_stellarity=stage_config.get('set_stellarity'),
         source_ids=source_ids,
         overwrite=overwrite,
         wavecorr_override=wavecorr_override,
         extended_refs=extended_refs,
+        msaexp_refs=msaexp_refs,
     )
 
     if not obs.directories_setup:
@@ -660,6 +671,7 @@ def run_stage2a_single_rate(
         overwrite: bool = False,
         wavecorr_override=None,
         extended_refs=None,
+        msaexp_refs=None,
         **kwargs
     ):
 
@@ -722,6 +734,11 @@ def run_stage2a_single_rate(
             str(_ehdr.get('GRATING', '')).strip(),
             str(_ehdr.get('FILTER', '')).strip(),
         ))
+    msaexp_override = None
+    if msaexp_refs:
+        _mhdr = fits.getheader(rate_file)
+        msaexp_override = msaexp_refs.get(tuple(
+            str(_mhdr.get(k, '')).strip() for k in ('DETECTOR', 'GRATING', 'FILTER')))
 
     source_ids_processed = []
     try:
@@ -857,6 +874,16 @@ def run_stage2a_single_rate(
                 }
                 log(f"Applying extended-wavelength overrides for {prod_name}")
 
+            use_msaexp = msaexp_override is not None and not source_is_fixed_slit
+            cards.append(('CFMSXEXT', use_msaexp, 'msaexp extended calibration applied'))
+            if use_msaexp:
+                steps['assign_wcs'] = {'override_wavelengthrange': msaexp_override['wavelengthrange']}
+                steps['flat_field'] = {'override_fflat': msaexp_override['fflat'],
+                                       'override_sflat': msaexp_override['sflat'],
+                                       'override_dflat': msaexp_override['dflat']}
+                steps['photom'] = {'override_photom': msaexp_override['photom']}
+                log(f"Applying msaexp extended references for {prod_name}")
+
             log(f"Running Spec2Pipeline for {prod_name}")
             try:
                 result = Spec2Pipeline.call(
@@ -864,6 +891,11 @@ def run_stage2a_single_rate(
                     save_results=True,
                     steps=steps)
                 log(f'Completed Spec2Pipeline for {prod_name}')
+                if use_msaexp:
+                    from campfire_pipeline.nirspec.msaexp_extended import apply_sensitivity
+
+                    n = apply_sensitivity(f'{prod_name}_cal.fits')
+                    log(f'msaexp sensitivity applied to {n} slits of {prod_name}')
                 source_ids_processed.append(source_id)
 
             except NoDataOnDetectorError:

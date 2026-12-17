@@ -46,6 +46,7 @@
     plot_bkgsub = true
     empirical_wavecorr = true                         # empirical wavecorr from JADES DR4
     extend_g140m_g235m = false                        # extend blue/green grating calibration
+    msaexp_extended = false                           # msaexp (DJA) extended-wavelength calibration, MSA only
     # Stuck shutter auto-detection
     detect_stuck_shutters = true                      # master enable/disable
     stuck_shutter_low_frac_threshold = 0.5            # threshold for PRISM
