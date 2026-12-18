@@ -296,6 +296,8 @@ def run_stage3_single_source(
             fs_matches = sorted(glob.glob(f'{product_name}_*_s{source_id:09d}_{ext}.fits'))
             if fs_matches:
                 os.rename(fs_matches[0], target)
+        for ext in ('s2d', 'x1d'):  # after the renames: the MSA branch above continues early
+            target = f'{product_name}_{ext}.fits'
             if os.path.exists(target):
                 with fits.open(target, mode='update') as hdul:
                     for key, card in resample_cards.items():
