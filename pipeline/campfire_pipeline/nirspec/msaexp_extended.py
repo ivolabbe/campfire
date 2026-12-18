@@ -76,7 +76,7 @@ NO_FLAT_FIELD = 2**18
 DO_NOT_USE = 1
 
 # Version of the construction, part of every cached filename.
-_VERSION = 2
+_VERSION = 3  # 3: S-flat DO_NOT_USE cleared with NO_FLAT_FIELD
 
 _FFLAT_TABLE_HDUS = (5, 10, 15, 20)
 _SFLAT_TABLE_HDU = 5
