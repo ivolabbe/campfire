@@ -73,6 +73,7 @@ SFLAT_FILL = 5.0e-10
 SFLAT_MAX_NELEM = 50000  # longer S-flat tables are resampled to 1024 samples (msaexp)
 DFLAT_NELEM = 1024
 NO_FLAT_FIELD = 2**18
+DO_NOT_USE = 1
 
 # Version of the construction, part of every cached filename.
 _VERSION = 2
@@ -148,14 +149,21 @@ def extend_quad_fflat(src_path, out_path, full_range):
 
 
 def extend_sflat(src_path, out_path, full_range):
-    """Write an S-flat with SCI = 1 (ERR 1e-3), the NO_FLAT_FIELD DQ bit cleared, the
+    """Write an S-flat with SCI = 1 (ERR 1e-3), the NO_FLAT_FIELD DQ bit cleared (with DO_NOT_USE where the two come
+    together: no flat measured), the
     first / last plane wavelengths moved to the ``full_range`` limits, and the
     fast-variation table the constant ``SFLAT_FILL``."""
     with fits.open(src_path) as hdul:
         out = fits.HDUList([hdu.copy() for hdu in hdul])
     out["SCI"].data = np.ones_like(out["SCI"].data)
     out["ERR"].data = np.full_like(out["ERR"].data, 1.0e-3)
-    out["DQ"].data = out["DQ"].data & ~np.array(NO_FLAT_FIELD, dtype=out["DQ"].data.dtype)
+    # S-flats from 0224 on mark every pixel without a measurement NO_FLAT_FIELD + DO_NOT_USE (DQ 262145, SCI NaN);
+    # msaexp clears only NO_FLAT_FIELD (written for S-flats like 0204), which leaves DO_NOT_USE outside the nominal
+    # footprint and blanks e.g. G235M NRS2 beyond 3.62 um. Clear DO_NOT_USE where it comes with NO_FLAT_FIELD.
+    dq = out["DQ"].data
+    no_flat = (dq & NO_FLAT_FIELD) > 0
+    dq = np.where(no_flat, dq & ~np.array(DO_NOT_USE, dtype=dq.dtype), dq)
+    out["DQ"].data = (dq & ~np.array(NO_FLAT_FIELD, dtype=dq.dtype)).astype(out["DQ"].data.dtype)
     nplanes = out["SCI"].data.shape[0]
     for key, value in (("FLAT_01", full_range[0]), (f"FLAT_{nplanes:02d}", full_range[-1])):
         if key in out["SCI"].header:
