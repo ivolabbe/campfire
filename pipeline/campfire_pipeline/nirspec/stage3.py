@@ -54,6 +54,8 @@ def run_stage3(obs, stage_config, config, source_ids='all', n_processes=1,
     s3_kwargs = dict(
         cleanup_asn=stage_config.get('cleanup_asn', True),
         cleanup_crfs=stage_config.get('cleanup_crfs', True),
+        resample_wave_sample=stage_config.get('resample_wave_sample', 1.0),
+        resample_pixfrac=stage_config.get('resample_pixfrac', 1.0),
     )
     plot_profiles = stage_config.get('plot_profiles', True)
     plot_optext = stage_config.get('plot_optext', True)
@@ -204,6 +206,8 @@ def run_stage3(obs, stage_config, config, source_ids='all', n_processes=1,
             plot_profiles=plot_profiles,
             plot_optext=plot_optext,
             version=version,
+            resample_wave_sample=s3_kwargs['resample_wave_sample'],
+            resample_pixfrac=s3_kwargs['resample_pixfrac'],
         )
 
         log(f"Phase 2: 1D-combining {len(phase2_tasks)} source/grating groups")
@@ -236,8 +240,14 @@ def run_stage3_single_source(
         source_id: int,
         cleanup_asn: bool = True,
         cleanup_crfs: bool = True,
+        resample_wave_sample: float = 1.0,
+        resample_pixfrac: float = 1.0,
     ):
+    """Spec3Pipeline on one source. ``resample_wave_sample``: output wavelength step = native
+    step / this factor (nirspec/resample_sampling.py); ``resample_pixfrac``: drizzle drop size in
+    input pixels (jwst ``resample_spec`` ``pixfrac``). Defaults (1, 1) are vanilla jwst."""
     from jwst.pipeline import Spec3Pipeline
+    from campfire_pipeline.nirspec.resample_sampling import wave_sampling
 
 
     # Handle directory changes
@@ -260,10 +270,17 @@ def run_stage3_single_source(
             asn_file_out.write(serialization)
 
 
-        Spec3Pipeline.call(asn_file,
-            save_results=True,
-            # steps={'extract_1d':{'override_extract1d':('jwst_nirspec_extract1d_4px.json')}}
-        )
+        with wave_sampling(resample_wave_sample):
+            Spec3Pipeline.call(asn_file,
+                save_results=True,
+                steps={'resample_spec': {'pixfrac': float(resample_pixfrac)}},
+                # steps={'extract_1d':{'override_extract1d':('jwst_nirspec_extract1d_4px.json')}}
+            )
+        if float(resample_wave_sample) != 1.0 or float(resample_pixfrac) != 1.0:
+            log(f'Spec3 resample for {product_name}: wave_sample {resample_wave_sample}, '
+                f'pixfrac {resample_pixfrac}')
+        resample_cards = {'CFRSWS': (float(resample_wave_sample), 'resample: native wave step / this'),
+                          'CFRSPF': (float(resample_pixfrac), 'resample: pixfrac (input pixels)')}
 
         # Normalize Spec3's per-source output name to {product_name}_{ext}.fits.
         # The naming differs by mode: MSA emits {product_name}_s{source_id:09d}_{ext}.fits,
@@ -279,6 +296,11 @@ def run_stage3_single_source(
             fs_matches = sorted(glob.glob(f'{product_name}_*_s{source_id:09d}_{ext}.fits'))
             if fs_matches:
                 os.rename(fs_matches[0], target)
+            if os.path.exists(target):
+                with fits.open(target, mode='update') as hdul:
+                    for key, card in resample_cards.items():
+                        hdul[0].header[key] = card
+                    hdul.flush()
 
 
         # Create "exposures" table
@@ -561,6 +583,7 @@ def combine_per_eg_spectra(
     workspace_dir, product_name, source_id, filter_grating,
     sigma_clip=True, sigma_clip_low=3.0, sigma_clip_high=3.0,
     sigma_clip_maxiters=5, plot_profiles=True, plot_optext=True, version='v0.1',
+    resample_wave_sample=1.0, resample_pixfrac=1.0,
 ):
     """
     1D combination: combine per-exp_group 1D spectra (exposure-time weighted) + produce stacked 2D.
@@ -605,7 +628,9 @@ def combine_per_eg_spectra(
                 per_eg_data[key]['errors'].append(spec1d[err_col].copy())
 
     # --- Step 2: Stacked 2D via Spec3Pipeline on ALL canonical files ---
-    run_stage3_single_source(all_cal_files, workspace_dir, product_name, source_id)
+    run_stage3_single_source(all_cal_files, workspace_dir, product_name, source_id,
+                             resample_wave_sample=resample_wave_sample,
+                             resample_pixfrac=resample_pixfrac)
 
     # --- Step 3: Get common wavelength grid from stacked x1d ---
     x1d_file = os.path.join(workspace_dir, f'{product_name}_x1d.fits')

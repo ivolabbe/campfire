@@ -64,6 +64,11 @@
     sigma_clip_low = 3.0
     sigma_clip_high = 3.0
     sigma_clip_maxiters = 5
+    # Spec3 resample_spec drizzle: output wavelength step = native step / resample_wave_sample
+    # (msaexp-style fixed multiple; nirspec/resample_sampling.py) and drop size resample_pixfrac in
+    # input pixels. 1.0 / 1.0 = vanilla jwst.
+    resample_wave_sample = 1.0
+    resample_pixfrac = 1.0
 
 [nirspec.redshift_fitting]
     save_models = false
