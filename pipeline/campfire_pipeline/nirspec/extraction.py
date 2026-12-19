@@ -163,7 +163,34 @@ def optext_profile_is_corrupted(collapsed, start, end,
     return corrupted, n_positive, positive_fraction
 
 
-def extract_with_profile(profile, data, error, mask=None, ivw=False):
+def sky_read_weight_variance(var_rnoise, var_poisson, mask=None):
+    """Weight variance for optimal extraction ("ivm-sky"): read noise per pixel plus the Poisson variance of the
+    median sky.
+
+    Same idea as romancal's ``compute_var_sky`` (VAR_RNOISE + VAR_POISSON / data x median(data), one level per
+    image), adapted to spectra: the sky level is taken per column (it varies with wavelength) and from VAR_POISSON
+    directly, which still holds the sky after nod subtraction (where the median data level is about 0).
+
+    The sky term is the median of ``var_poisson`` over the spatial rows of each column (the source fills only a
+    few rows). Neither term depends on the source counts of the pixel, so pixels that scatter high are not
+    down-weighted (weights of 1 / ERR**2 bias bright features low: ERR holds the Poisson term of the data).
+    """
+    var_poisson = np.array(var_poisson, dtype=float)
+    if mask is not None:
+        var_poisson[mask] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', category=RuntimeWarning)
+        sky = np.nanmedian(var_poisson, axis=0)
+    return np.asarray(var_rnoise, dtype=float) + sky[np.newaxis, :]
+
+
+def extract_with_profile(profile, data, error, mask=None, ivw=False, weight_variance=None):
+    """Profile extraction per column.
+
+    ``ivw``: optimal estimate sum(P D / Vw) / sum(P**2 / Vw). Vw is ``weight_variance`` if given (see
+    ``sky_read_weight_variance``), else ``error**2``. With ``weight_variance`` the error is propagated from the
+    full ``error``: sqrt(sum((P / Vw)**2 error**2)) / sum(P**2 / Vw).
+    """
     variance = error**2
     variance[np.isnan(data)] = np.nan
 
@@ -176,7 +203,13 @@ def extract_with_profile(profile, data, error, mask=None, ivw=False):
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', category=RuntimeWarning)
-        if ivw:
+        if ivw and weight_variance is not None:
+            vw = np.where(np.isnan(variance), np.nan, weight_variance)
+            pw = np.where(np.isnan(vw), np.nan, profile)
+            den = np.nansum(pw**2/vw, axis=0)
+            fnu = np.nansum(pw*data/vw, axis=0)/den
+            fnu_err = np.sqrt(np.nansum((pw/vw)**2*variance, axis=0))/den
+        elif ivw:
             fnu = np.nansum(profile*data/variance,axis=0)/np.nansum(profile**2/variance, axis=0)
             fnu_err = np.sqrt(np.nansum(profile, axis=0)/np.nansum(profile**2/variance,axis=0))
         else:
