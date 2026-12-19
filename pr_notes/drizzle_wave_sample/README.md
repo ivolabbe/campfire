@@ -61,17 +61,20 @@ native.
 | quantity | native, pixfrac 1 | 2x, pixfrac 1 | 2x, pixfrac 0.75 |
 |---|---|---|---|
 | PRISM [OIII] 4960+5008 FWHM (2561 v004) | 225 +- 1 A | 207 +- 1 A | 202 +- 1 A |
-| G395M y-13 Halpha line flux / native | 1 | 0.999 | 0.923 |
+| G395M y-13 Halpha line flux / native, optimal 1D | 1 | 0.999 | 0.923 |
 | G395M y-13 photometry rms | 3.4 % | 3.4 % | 4.2 % |
 | lag-1 noise correlation, PRISM / G395M y+07 | +0.54 / +0.16 | +0.66 / +0.55 | -0.10 / +0.49 |
 
 Flux in 0.1 um bins, 2x pixfrac 1 / native: median 0.999-1.000 in three groups; range 0.944-1.021 (PRISM, at the
 steep edges of strong lines, where the narrower line profile moves flux between bins) and 0.993-1.002 (G395M).
 
-pixfrac 0.75 loses 7-8 % of the G395M Halpha flux in the groups with two nods. A native-grid run with pixfrac 0.75
-gives 0.924, and switching the stage-3 sigma clip off does not change it, so the cause is pixfrac < 1 in
-`resample_spec` with few exposures, not the finer grid. The PRISM groups (18-30 exposures) keep their line flux at
-0.75. Why jwst loses the flux is not traced. Use `resample_pixfrac` 1 with few dithers.
+The optimal 1D (`fnu`) at pixfrac 0.75 shows 8 % less Halpha (table). The drizzle is not the cause: at pixfrac
+0.75 the 3/4/5 px boxes give 1.004/1.000/0.996 of pixfrac 1, the jwst x1d 0.999, and a profile-weighted sum
+without variance weights 1.007. The loss is in `extraction.extract_with_profile(ivw=True)`: it weights each pixel by
+1 / ERR^2, and ERR holds the Poisson term computed from the data, so pixels that scatter high get low weight. With
+one variance per column the loss disappears (1.007). The bias is there at pixfrac 1 as well (Halpha optimal / x1d
+0.958) and grows at 0.75 (0.877) because ERR varies more from pixel to pixel. It is a separate issue of the
+optimal extraction, not of this change.
 
 ## Not validated
 
