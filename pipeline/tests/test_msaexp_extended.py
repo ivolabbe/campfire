@@ -102,10 +102,28 @@ def test_extend_sflat(tmp_path):
     mx.extend_sflat(src, out, [0.5, 5.6])
     with fits.open(out) as h:
         np.testing.assert_allclose(h["SCI"].data, 1.0)
-        assert np.all(h["DQ"].data == 1)  # NO_FLAT_FIELD cleared, other bits kept
+        assert np.all(h["DQ"].data == 0)  # no flat measured (NO_FLAT_FIELD + DO_NOT_USE): both cleared
         assert (h["SCI"].header["FLAT_01"], h["SCI"].header["FLAT_03"]) == (0.5, 5.6)
         np.testing.assert_allclose(h["WAVELENGTH"].data["wavelength"][[0, -1]], [0.5, 5.6], rtol=1e-6)
         np.testing.assert_allclose(h[5].data["data"], mx.SFLAT_FILL)
+
+
+def test_extend_sflat_clears_do_not_use_only_with_no_flat_field(tmp_path):
+    """S-flat 0224 marks pixels without a measurement DQ 262145 (NO_FLAT_FIELD + DO_NOT_USE); a DO_NOT_USE without
+    NO_FLAT_FIELD (a flagged pixel) and other bits stay."""
+    sci = fits.ImageHDU(np.full((2, 2, 2), 0.8, "float32"), name="SCI")
+    for k, w in enumerate([0.7, 5.3], 1):
+        sci.header[f"FLAT_{k:02d}"] = w
+    dq0 = np.array([[2**18 | 1, 1], [2**18, 2**18 | 1 | 4]], "uint32")
+    dq = fits.ImageHDU(np.stack([dq0, dq0]), name="DQ")
+    planes = fits.BinTableHDU(Table({"wavelength": np.array([0.7, 5.3], "float32")}), name="WAVELENGTH")
+    src, out = tmp_path / "s.fits", tmp_path / "se.fits"
+    fits.HDUList([fits.PrimaryHDU(), sci, dq, fits.ImageHDU(np.zeros((2, 2, 2), "float32"), name="ERR"),
+                  planes, _flat_table(2, 30, error=False)]).writeto(src)
+    mx.extend_sflat(src, out, [0.5, 5.6])
+    with fits.open(out) as h:
+        np.testing.assert_array_equal(h["DQ"].data[0], [[0, 1], [0, 4]])
+        assert (h["DQ"].data.dtype.kind, h["DQ"].data.dtype.itemsize) == ("u", 4)
 
 
 def test_extend_dflat(tmp_path):
