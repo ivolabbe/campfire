@@ -23,6 +23,7 @@ from campfire_pipeline.nirspec.extraction import (
     optext_profile,
     optext_profile_is_corrupted,
     extract_with_profile,
+    sky_read_weight_variance,
     combine_1d_spectra,
 )
 
@@ -448,7 +449,21 @@ def opt_ext_single_source(
         opt_label = 'Optimal'
     primary.header['CMPFROPT'] = (optext_status, "Optimal extraction status ('optimal' or fallback)")
 
-    fnu_opt, fnu_opt_err = extract_with_profile(profile_opt, s2d_sci, s2d_err, mask=s2d_mask, ivw=True)
+    # Optimal-extraction weights: read noise + Poisson noise of the median sky (no source counts; weights of
+    # 1 / ERR**2 bias bright lines low). ERR still gives the error.
+    if 'VAR_RNOISE' in s2d and 'VAR_POISSON' in s2d:
+        weight_var = sky_read_weight_variance(s2d['VAR_RNOISE'].data * 1e24, s2d['VAR_POISSON'].data * 1e24,
+                                              mask=s2d_mask)
+        optext_weights = 'ivm-sky'
+    else:
+        log(f"WARNING: {product_name}: s2d has no VAR_RNOISE / VAR_POISSON; optimal-extraction weights fall back "
+            "to 1 / ERR**2, which bias bright features low")
+        weight_var = None
+        optext_weights = 'err'
+    primary.header['CMPFROWT'] = (optext_weights, "Optimal extraction weights ('ivm-sky' or 'err')")
+
+    fnu_opt, fnu_opt_err = extract_with_profile(profile_opt, s2d_sci, s2d_err, mask=s2d_mask, ivw=True,
+                                                weight_variance=weight_var)
 
     # 3 pixel boxcar, centered on the expected position of the source
     profile_3px = boxcar_profile(cen-1.5, cen+1.5, len(collapsed))
